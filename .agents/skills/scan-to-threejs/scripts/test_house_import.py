@@ -5,6 +5,8 @@ Requires Pillow for the photo export checks.
 import json
 import math
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -112,6 +114,28 @@ class ImportTests(unittest.TestCase):
         result = export_house(self.root, self.base / 'out')
         self.assertEqual(result['rooms'][0]['status'], 'blocked')
         self.assertIn('escapes', result['rooms'][0]['reason'])
+
+    def test_whole_session_walls_face_their_own_room(self):
+        # Two 4x3 rooms side by side, 10 cm of wall between them.
+        for turned in (0, math.pi):
+            walls, floors, centers = [], [], []
+            for x in (0, 4.1):
+                for cx, cz, length, angle in [(2, 0, 4, 0), (4, 1.5, 3, math.pi / 2),
+                                              (2, 3, 4, 0), (0, 1.5, 3, math.pi / 2)]:
+                    walls.append({'identifier': str(len(walls)), 'transform': transform(x + cx, 1, cz, angle + turned),
+                                  'dimensions': [length, 2, 0], 'confidence': {'high': {}}})
+                    centers.append((x + 2 - 4.05, 0))
+                floors.append({'transform': transform(x + 2, 0, 1.5), 'polygonCorners': [
+                    [-2, 0, -1.5], [2, 0, -1.5], [2, 0, 1.5], [-2, 0, 1.5]]})
+            bundle = self.base / f'session-{turned:.0f}'
+            write(bundle / 'structure.json', {'walls': walls, 'floors': floors})
+            subprocess.run([sys.executable, str(Path(__file__).with_name('bundle_to_room.py')), str(bundle)],
+                           check=True, capture_output=True)
+            room = json.loads((bundle / 'room.json').read_text())
+            for wall, center in zip(room['walls'], centers):
+                mid = [(wall['a'][i] + wall['b'][i]) / 2 for i in (0, 1)]
+                toward = (center[0] - mid[0]) * wall['n'][0] + (center[1] - mid[1]) * wall['n'][2]
+                self.assertGreater(toward, 1, f'wall {wall["index"]}')
 
     def test_photos_follow_metadata_order_and_rotate_once(self):
         index = export_house(self.root, self.base / 'out')

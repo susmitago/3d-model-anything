@@ -6,7 +6,8 @@ usage: bundle_to_room.py <bundle_dir> [--room N] [-o room.json] [--plan plan.png
 
 Output JSON:
   transform  worldToRoom (column-major 4x4) + theta/center/floorY it was built from
-  polygon    floor outline [[x, z], ...] in room coords (counter-clockwise seen from above)
+  polygon    floor outline [[x, z], ...] in room coords (counter-clockwise seen from above);
+             the first room's when structure.json holds several
   walls      [{index, a, b, height, origin, u, n, length, openings: [{kind, u0, u1, v0, v1}]}]
              origin = interior face, left end, floor; u runs left→right seen from inside;
              n points into the room; u × up = n (the WallDef convention in shell.ts)
@@ -35,6 +36,26 @@ def mul(a, b):
 def apply(m, p, w=1.0):
     v = [p[0], p[1], p[2], w]
     return [sum(m[i][k] * v[k] for k in range(4)) for i in range(3)]
+
+
+def contains(poly, x, z):
+    hit = False
+    for i in range(len(poly)):
+        (x1, z1), (x2, z2) = poly[i], poly[(i + 1) % len(poly)]
+        if (z1 > z) != (z2 > z) and x < x1 + (z - z1) * (x2 - x1) / (z2 - z1):
+            hit = not hit
+    return hit
+
+
+def outline_distance(poly, x, z):
+    best = math.inf
+    for i in range(len(poly)):
+        (x1, z1), (x2, z2) = poly[i], poly[(i + 1) % len(poly)]
+        dx, dz = x2 - x1, z2 - z1
+        t = ((x - x1) * dx + (z - z1) * dz) / (dx * dx + dz * dz or 1)
+        t = max(0, min(1, t))
+        best = min(best, math.hypot(x1 + t * dx - x, z1 + t * dz - z))
+    return best
 
 
 def main():
@@ -84,22 +105,14 @@ def main():
     to_room = lambda p: apply(W2R, p)
     dir_room = lambda d: apply(W2R, d, 0.0)
 
-    # --- floor polygon (for inside/outside tests) --------------------------------
-    poly = None
-    if S.get('floors') and S['floors'][0].get('polygonCorners'):
-        fm = mat(S['floors'][0]['transform'])
-        poly = [to_room(apply(fm, [p[0], p[1], p[2]])) for p in S['floors'][0]['polygonCorners']]
-        poly = [[round(p[0], 4), round(p[2], 4)] for p in poly]
-
-    def inside(x, z):
-        if not poly:
-            return True
-        hit = False
-        for i in range(len(poly)):
-            (x1, z1), (x2, z2) = poly[i], poly[(i + 1) % len(poly)]
-            if (z1 > z) != (z2 > z) and x < x1 + (z - z1) * (x2 - x1) / (z2 - z1):
-                hit = not hit
-        return hit
+    # --- floor polygons (for inside/outside tests), one per room -------------------
+    polys = []
+    for f in S.get('floors', []):
+        if f.get('polygonCorners'):
+            fm = mat(f['transform'])
+            pts = [to_room(apply(fm, [p[0], p[1], p[2]])) for p in f['polygonCorners']]
+            polys.append([[round(p[0], 4), round(p[2], 4)] for p in pts])
+    poly = polys[0] if polys else None
 
     if poly:  # make it counter-clockwise seen from above (+y): signed area in x/(-z)
         area = sum(poly[i][0] * -poly[(i + 1) % len(poly)][1] - poly[(i + 1) % len(poly)][0] * -poly[i][1] for i in range(len(poly)))
@@ -120,7 +133,9 @@ def main():
         length, height = w['dimensions'][0], w['dimensions'][1]
         n = [-u[2], 0, u[0]]  # u × up
         mid = [ctr[0], ctr[2]]
-        if not inside(mid[0] + n[0] * 0.05, mid[1] + n[2] * 0.05):
+        # A wall belongs to the room whose outline it lies on.
+        own = min(polys, key=lambda p: outline_distance(p, *mid), default=None)
+        if own and not contains(own, mid[0] + n[0] * 0.05, mid[1] + n[2] * 0.05):
             u = [-u[0], 0, -u[2]]
             n = [-n[0], 0, -n[2]]
         origin = [ctr[0] - u[0] * length / 2, 0, ctr[2] - u[2] * length / 2]
